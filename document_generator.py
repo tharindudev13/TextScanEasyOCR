@@ -1,4 +1,6 @@
 
+import json
+
 import pymupdf
 
 from PIL import Image
@@ -158,4 +160,55 @@ def generate_txt(pages, output_path):
                     file.write(text + "\n")
 
     print("\nTXT file created:")
+    print(output_path)
+
+
+def generate_braille_json(pages, output_path):
+
+    output = {
+        "pages": []
+    }
+
+    for page_number, page_data in enumerate(
+        pages,
+        start=1
+    ):
+
+        results = sort_results(
+            page_data["results"]
+        )
+
+        output["pages"].append({
+            "page": page_number,
+            "results": [
+                {
+                    "text": item["text"],
+                    "confidence": item["confidence"],
+                    "cells": [
+                        {
+                            "character": character,
+                            "bits": bits
+                        }
+                        for character, bits in item["braille_cells"]
+                    ]
+                }
+                for item in results
+                if item["text"].strip()
+            ]
+        })
+
+    with open(
+        output_path,
+        "w",
+        encoding="utf-8"
+    ) as file:
+
+        json.dump(
+            output,
+            file,
+            ensure_ascii=False,
+            indent=2
+        )
+
+    print("\nBraille JSON created:")
     print(output_path)

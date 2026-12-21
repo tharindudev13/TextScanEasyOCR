@@ -1,8 +1,39 @@
 
 import cv2
 
-from pathlib import Path
-from config import CAMERA_URL, CAPTURE_DIR
+from config import CAMERA_URL, CAMERA_ROTATION, CAPTURE_DIR
+
+
+def rotate_camera_frame(frame):
+
+    if CAMERA_ROTATION == "clockwise":
+
+        return cv2.rotate(
+            frame,
+            cv2.ROTATE_90_CLOCKWISE
+        )
+
+    if CAMERA_ROTATION == "counterclockwise":
+
+        return cv2.rotate(
+            frame,
+            cv2.ROTATE_90_COUNTERCLOCKWISE
+        )
+
+    if CAMERA_ROTATION == "180":
+
+        return cv2.rotate(
+            frame,
+            cv2.ROTATE_180
+        )
+
+    if CAMERA_ROTATION == "none":
+
+        return frame
+
+    raise ValueError(
+        f"Unsupported camera rotation: {CAMERA_ROTATION}"
+    )
 
 
 def main():
@@ -13,7 +44,7 @@ def main():
     )
 
     print("=" * 50)
-    print("       NOTE20 ULTRA CAMERA TEST")
+    print("       PHONE CAMERA TEST")
     print("=" * 50)
 
     print("Camera URL:", CAMERA_URL)
@@ -32,53 +63,57 @@ def main():
     print("Press C = Capture image")
     print("Press Q = Quit")
 
-    while True:
+    try:
 
-        success, frame = camera.read()
+        while True:
 
-        if not success:
-            print("Frame reception failed.")
-            break
+            success, frame = camera.read()
 
-        preview = frame.copy()
+            if not success or frame is None:
+                print("Frame reception failed.")
+                break
 
-        cv2.putText(
-            preview,
-            "C: Capture | Q: Quit",
-            (20, 40),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.8,
-            (0, 255, 0),
-            2
-        )
+            frame = rotate_camera_frame(frame)
+            preview = frame.copy()
 
-        cv2.imshow(
-            "Note20 Ultra Camera",
-            preview
-        )
-
-        key = cv2.waitKey(1) & 0xFF
-
-        if key == ord('c'):
-
-            image_path = CAPTURE_DIR / "test_capture.jpg"
-
-            saved = cv2.imwrite(
-                str(image_path),
-                frame,
-                [cv2.IMWRITE_JPEG_QUALITY, 98]
+            cv2.putText(
+                preview,
+                "C: Capture | Q: Quit",
+                (20, 40),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.8,
+                (0, 255, 0),
+                2
             )
 
-            if saved:
-                print("Image saved:", image_path)
-            else:
-                print("Image save failed.")
+            cv2.imshow(
+                "Phone Camera",
+                preview
+            )
 
-        elif key == ord('q'):
-            break
+            key = cv2.waitKey(1) & 0xFF
 
-    camera.release()
-    cv2.destroyAllWindows()
+            if key in (ord('c'), ord('C')):
+
+                image_path = CAPTURE_DIR / "test_capture.jpg"
+
+                saved = cv2.imwrite(
+                    str(image_path),
+                    frame,
+                    [cv2.IMWRITE_JPEG_QUALITY, 98]
+                )
+
+                if saved:
+                    print("Image saved:", image_path)
+                else:
+                    print("Image save failed.")
+
+            elif key in (ord('q'), ord('Q')):
+                break
+    finally:
+
+        camera.release()
+        cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":

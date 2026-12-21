@@ -1,6 +1,5 @@
 
 import easyocr
-import cv2
 from pathlib import Path
 
 

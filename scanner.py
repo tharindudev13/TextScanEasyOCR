@@ -1,19 +1,22 @@
 
 import cv2
 import easyocr
+import sys
 
-from pathlib import Path
 from datetime import datetime
-
 from config import (
     CAMERA_URL,
+    CAMERA_SOURCE,
+    CAMERA_DEVICE_INDEX,
     MODEL_DIR,
     OUTPUT_DIR,
     OCR_LANGUAGES,
     OCR_GPU,
     OCR_BATCH_SIZE,
     OCR_WORKERS,
-    IMAGE_JPEG_QUALITY
+    IMAGE_JPEG_QUALITY,
+    CAMERA_READ_FAILURE_LIMIT,
+    CAMERA_ROTATION
 )
 
 from processing.image_processor import (
@@ -22,7 +25,12 @@ from processing.image_processor import (
 
 from document_generator import (
     generate_searchable_pdf,
-    generate_txt
+    generate_txt,
+    generate_braille_json
+)
+
+from text2braile import (
+    text_to_braille_cells
 )
 
 
@@ -47,6 +55,13 @@ OUTPUT_DIR.mkdir(
 
 def initialize_ocr():
 
+    if hasattr(sys.stdout, "reconfigure"):
+
+        sys.stdout.reconfigure(
+            encoding="utf-8",
+            errors="replace"
+        )
+
     print("\nInitializing EasyOCR...")
 
     reader = easyocr.Reader(
@@ -65,6 +80,56 @@ def initialize_ocr():
 # CAMERA CAPTURE
 # ==================================================
 
+def ensure_camera_window_support():
+
+    has_no_gui = any(
+        line.strip().startswith("GUI:")
+        and line.strip().endswith("NONE")
+        for line in cv2.getBuildInformation().splitlines()
+    )
+
+    if has_no_gui:
+
+        raise RuntimeError(
+            "This OpenCV installation has no GUI support, so the camera "
+            "preview cannot open. Run: "
+            "python -m pip uninstall -y opencv-python-headless; "
+            "python -m pip install --force-reinstall opencv-python"
+        )
+
+
+def rotate_camera_frame(frame):
+
+    if CAMERA_ROTATION == "clockwise":
+
+        return cv2.rotate(
+            frame,
+            cv2.ROTATE_90_CLOCKWISE
+        )
+
+    if CAMERA_ROTATION == "counterclockwise":
+
+        return cv2.rotate(
+            frame,
+            cv2.ROTATE_90_COUNTERCLOCKWISE
+        )
+
+    if CAMERA_ROTATION == "180":
+
+        return cv2.rotate(
+            frame,
+            cv2.ROTATE_180
+        )
+
+    if CAMERA_ROTATION == "none":
+
+        return frame
+
+    raise ValueError(
+        f"Unsupported camera rotation: {CAMERA_ROTATION}"
+    )
+
+
 def capture_pages(session_dir):
 
     original_dir = session_dir / "original_pages"
@@ -74,16 +139,32 @@ def capture_pages(session_dir):
         exist_ok=True
     )
 
-    print("\nConnecting to Note20 Ultra...")
+    print("\nConnecting to Camera...")
+
+    ensure_camera_window_support()
+
+    if CAMERA_SOURCE == "url":
+
+        camera_source = CAMERA_URL
+
+    elif CAMERA_SOURCE == "device":
+
+        camera_source = CAMERA_DEVICE_INDEX
+
+    else:
+
+        raise ValueError(
+            "Unsupported camera source. Use 'url' or 'device'."
+        )
 
     camera = cv2.VideoCapture(
-        CAMERA_URL
+        camera_source
     )
 
     if not camera.isOpened():
 
         raise RuntimeError(
-            "Unable to connect to Note20 Ultra camera."
+            "Unable to connect to camera."
         )
 
     print("Camera connected successfully.")
@@ -96,86 +177,103 @@ def capture_pages(session_dir):
     captured_pages = []
 
     cancelled = False
+    read_failures = 0
 
-    while True:
+    try:
 
-        success, frame = camera.read()
+        while True:
 
-        if not success:
+            success, frame = camera.read()
 
-            print("Camera frame reception failed.")
-            break
+            if not success or frame is None:
 
-        preview = frame.copy()
+                read_failures += 1
 
-        message = (
-            f"Pages: {len(captured_pages)} | "
-            "C: Capture | F: Finish | Q: Cancel"
-        )
+                if read_failures >= CAMERA_READ_FAILURE_LIMIT:
 
-        cv2.putText(
-            preview,
-            message,
-            (20, 40),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.75,
-            (0, 255, 0),
-            2
-        )
+                    raise RuntimeError(
+                        "Camera stopped sending frames. "
+                        "Check the phone camera app and Wi-Fi connection."
+                    )
 
-        cv2.imshow(
-            "TextScanEasyOCR - Live Camera",
-            preview
-        )
+                continue
 
-        key = cv2.waitKey(1) & 0xFF
+            read_failures = 0
+            frame = rotate_camera_frame(frame)
+            preview = frame.copy()
 
-        if key == ord('c'):
-
-            page_number = len(captured_pages) + 1
-
-            image_path = (
-                original_dir /
-                f"page_{page_number:03d}.jpg"
+            message = (
+                f"Pages: {len(captured_pages)} | "
+                "C: Capture | F: Finish | Q: Cancel"
             )
 
-            saved = cv2.imwrite(
-                str(image_path),
-                frame,
-                [
-                    cv2.IMWRITE_JPEG_QUALITY,
-                    IMAGE_JPEG_QUALITY
-                ]
+            cv2.putText(
+                preview,
+                message,
+                (20, 40),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.75,
+                (0, 255, 0),
+                2
             )
 
-            if saved:
+            cv2.imshow(
+                "TextScanEasyOCR - Live Camera",
+                preview
+            )
 
-                captured_pages.append(image_path)
+            key = cv2.waitKey(1) & 0xFF
 
-                print(
-                    f"Page {page_number} captured: "
-                    f"{image_path}"
+            if key in (ord('c'), ord('C')):
+
+                page_number = len(captured_pages) + 1
+
+                image_path = (
+                    original_dir /
+                    f"page_{page_number:03d}.jpg"
                 )
 
-            else:
+                saved = cv2.imwrite(
+                    str(image_path),
+                    frame,
+                    [
+                        cv2.IMWRITE_JPEG_QUALITY,
+                        IMAGE_JPEG_QUALITY
+                    ]
+                )
 
-                print("Image save failed.")
+                if saved:
 
-        elif key == ord('f'):
+                    captured_pages.append(image_path)
 
-            break
+                    print(
+                        f"Page {page_number} captured: "
+                        f"{image_path}"
+                    )
 
-        elif key == ord('q'):
+                else:
 
-            captured_pages.clear()
+                    print("Image save failed.")
 
-            cancelled = True
+            elif key in (ord('f'), ord('F')):
 
-            break
+                break
 
-    camera.release()
+            elif key in (ord('q'), ord('Q')):
 
-    cv2.destroyAllWindows()
+                captured_pages.clear()
+
+                cancelled = True
+
+                break
+    finally:
+
+        camera.release()
+
+        try:
+            cv2.destroyAllWindows()
+        except cv2.error:
+            print("Camera window cleanup was unavailable.")
 
     if cancelled:
 
@@ -265,10 +363,15 @@ def process_pages(reader, captured_pages, session_dir):
 
         for bbox, text, confidence in results:
 
+            braille_cells = text_to_braille_cells(
+                text
+            )
+
             formatted_results.append({
                 "bbox": bbox,
                 "text": text,
-                "confidence": float(confidence)
+                "confidence": float(confidence),
+                "braille_cells": braille_cells
             })
 
         print(
@@ -342,6 +445,8 @@ def main():
 
     txt_path = session_dir / "document.txt"
 
+    braille_path = session_dir / "braille.json"
+
     # Generate searchable PDF
     generate_searchable_pdf(
         pages,
@@ -354,6 +459,11 @@ def main():
         txt_path
     )
 
+    generate_braille_json(
+        pages,
+        braille_path
+    )
+
     print("\n" + "=" * 55)
 
     print("          SCANNING COMPLETED")
@@ -363,6 +473,8 @@ def main():
     print("\nPDF:", pdf_path)
 
     print("TXT:", txt_path)
+
+    print("Braille:", braille_path)
 
     print("\nProcessed pages:", len(pages))
 
